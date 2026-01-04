@@ -1,0 +1,204 @@
+# check=skip=FromAsCasing
+# syntax=docker/dockerfile:1.7-labs
+FROM alpine:3.23 as builder
+
+# --- Stage 1: Compile modules ---
+ENV OCS_VERSION=2.12.3
+ENV MOD_PERL_VERSION=2.0.13
+ENV PERL_MM_OPT="DESTDIR=/tmp/build INSTALLDIRS=vendor"
+ENV PERL_MB_OPT="--destdir /tmp/build --installdirs vendor"
+ENV PERL_CPANM_OPT="--force --notest --verbose --skip-installed --no-man-pages --local-lib=/usr/local"
+
+## Retrieve source code
+RUN mkdir -p /tmp/build /tmp/src
+WORKDIR /tmp/src
+## Download mod_perl
+ADD https://downloads.apache.org/perl/mod_perl-${MOD_PERL_VERSION}.tar.gz .
+## Download OCS Source Code
+ADD https://github.com/OCSInventory-NG/OCSInventory-ocsreports/releases/download/${OCS_VERSION}/OCSNG_UNIX_SERVER-${OCS_VERSION}.tar.gz .
+
+RUN apk --no-cache add \
+    rsync \
+    build-base \
+    perl-dev \
+    perl-dbi \
+    perl-dbd-mysql \
+    perl-xml-simple \
+    perl-libwww \
+    perl-mime-base64 \
+    perl-net-ip \
+    perl-digest-md5 \
+    perl-io-socket-ssl \
+    perl-json-xs \
+    perl-module-build \
+    perl-app-cpanminus \
+    perl-compress-raw-zlib \
+    php84-dev \
+    apache2-dev \
+    mariadb-dev \
+    mariadb-client \
+    openssl-dev \
+    zlib-dev \
+    expat-dev \
+    libxml2-dev
+
+RUN cpanm \
+    XML::Entities \
+    Apache::DBI \
+    Apache::Session \
+    Digest::SHA1 \
+    Switch \
+    SOAP::Lite
+
+## Install dependencies
+## Compile mod_perl
+RUN tar xzf mod_perl-${MOD_PERL_VERSION}.tar.gz && \
+    cd mod_perl-${MOD_PERL_VERSION} && \
+    perl Makefile.PL ${PERL_CPANM_OPT} && \
+    make && \
+    make install DESTDIR=/tmp/build
+
+### Compile OCS Inventory NG Server
+RUN tar xzf OCSNG_UNIX_SERVER-${OCS_VERSION}.tar.gz && \
+    cd OCSNG_UNIX_SERVER-${OCS_VERSION}/Apache && \
+    perl Makefile.PL ${PERL_CPANM_OPT} && \
+    make && \
+    make install DESTDIR=/tmp/build
+
+## Copy Perl modules, encluding vendor and core modules
+RUN mkdir -p /tmp/build/usr/local/lib/perl5/vendor_perl && \
+rsync -av /usr/local/lib/perl5/ /tmp/build/usr/local/lib/perl5/vendor_perl/ && \
+      rm -rf /tmp/build/usr/share/man
+
+# --- Stage 2: PATH Configurations for OCS ---
+
+FROM alpine:3.23 as installer
+
+ENV OCS_VERSION=2.12.3
+
+RUN apk --no-cache add gettext apache2
+
+### Web App
+COPY ./conf.d/ocs/apache2/ocsinventory-reports.conf.template /etc/apache2/conf.d/
+ARG PATH_TO_OCSREPORTS_DIR=/var/lib/ocsreports
+ARG PATH_TO_PACKAGES_DIR=${PATH_TO_OCSREPORTS_DIR}/packages
+ARG PATH_TO_SNMP_DIR=${PATH_TO_OCSREPORTS_DIR}/snmp
+COPY --from=builder /tmp/src/OCSNG_UNIX_SERVER-${OCS_VERSION}/ocsreports  ${PATH_TO_OCSREPORTS_DIR}
+RUN mkdir -p ${PATH_TO_PACKAGES_DIR} ${PATH_TO_SNMP_DIR} && \
+    envsubst '\
+    $PATH_TO_OCSREPORTS_DIR \
+    $PATH_TO_PACKAGES_DIR \
+    $PATH_TO_SNMP_DIR' \
+    < /etc/apache2/conf.d/ocsinventory-reports.conf.template > /etc/apache2/conf.d/ocsinventory-reports.conf && \
+    rm -f /etc/apache2/conf.d/ocsinventory-reports.conf.template
+### Server
+COPY ./conf.d/ocs/apache2/ocsinventory-server.conf.template /etc/apache2/conf.d/
+ARG OCS_DB_HOST=db
+ARG OCS_DB_PORT=3306
+ARG OCS_DB_USER=osadm
+ARG OCS_DB_NAME=ocsdb
+ARG OCS_DB_PASS=osadm
+ARG OCS_LOG_DIR=/var/log/ocsinventory-server
+ARG OCS_PERLEXT_DIR=/var/lib/ocsinventory-server/perl
+ARG OCS_PLUGINSEXT_DIR=/var/lib/ocsinventory-server/plugins
+RUN mkdir -p ${OCS_PERLEXT_DIR} ${OCS_PLUGINSEXT_DIR} && \
+    envsubst '\ 
+    $OCS_DB_HOST \
+    $OCS_DB_PORT \
+    $OCS_DB_USER \
+    $OCS_DB_NAME \
+    $OCS_DB_PASS \
+    $OCS_LOG_DIR \
+    $OCS_PERLEXT_DIR \
+    $OCS_PLUGINSEXT_DIR' \
+    < /etc/apache2/conf.d/ocsinventory-server.conf.template > /etc/apache2/conf.d/ocsinventory-server.conf && \
+    rm -f /etc/apache2/conf.d/ocsinventory-server.conf.template
+### API
+COPY ./conf.d/ocs/apache2/ocsinventory-restapi.conf.template /etc/apache2/conf.d/
+ARG REST_API_PATH=/var/lib/ocsinventory-server/restapi
+ARG REST_API_LOADER_PATH="${REST_API_PATH}/Loader.pm"
+ARG OCS_SSL_ENABLED=0
+COPY --from=builder /tmp/src/OCSNG_UNIX_SERVER-${OCS_VERSION}/Api/Ocsinventory/Restapi  ${REST_API_PATH}
+RUN envsubst '\ 
+    $OCS_DB_HOST \
+    $OCS_DB_PORT \
+    $OCS_DB_USER \
+    $OCS_DB_NAME \
+    $OCS_DB_PASS \
+    $OCS_SSL_ENABLED \
+    $REST_API_PATH \
+    $REST_API_LOADER_PATH' \
+    < /etc/apache2/conf.d/ocsinventory-restapi.conf.template > /etc/apache2/conf.d/ocsinventory-restapi.conf && \
+    rm -f /etc/apache2/conf.d/ocsinventory-restapi.conf.template
+
+### DB Config
+COPY ./conf.d/ocs/php/dbconfig.inc.php.template /var/lib/ocsreports/dbconfig.inc.php.template
+ARG OCS_SSL_WEB_MODE=DISABLED
+RUN envsubst '\
+    $OCS_DB_NAME \
+    $OCS_READ_NAME \
+    $OCS_WRITE_NAME \
+    $OCS_DB_PORT \
+    $OCS_DB_USER \
+    $OCS_DB_PASS \
+    $OCS_SSL_ENABLED \
+    $OCS_SSL_WEB_MODE \
+    $OCS_SSL_KEY \
+    $OCS_SSL_CERT \
+    $OCS_SSL_CA' \
+    < /var/lib/ocsreports/dbconfig.inc.php.template > /var/lib/ocsreports/dbconfig.inc.php && \
+    rm -f /var/lib/ocsreports/dbconfig.inc.php.template
+
+# --- Stage 3: Install php extensions ---
+#FROM 8.4-fpm-alpine3.23 as php-extensions
+
+# --- Stage 4: Install everything on runtime ---
+
+FROM alpine:3.23 as runtime
+
+#ENV OCS_VERSION=2.12.3
+ENV PERL5LIB=/usr/local/lib/perl5/vendor_perl:/usr/lib/perl5/vendor_perl
+
+RUN apk --no-cache add \
+    apache2 \
+    mariadb-client \
+    perl \
+    perl-dbi \
+    perl-dbd-mysql \
+    perl-xml-simple \
+    perl-libwww \
+    perl-mime-base64 \
+    perl-net-ip \
+    perl-digest-md5 \
+    perl-io-socket-ssl \
+    perl-json-xs \
+    perl-module-build \
+    php84 \
+    php84-mysqli \
+    php84-mbstring \
+    php84-dom \
+    php84-ctype && \
+    rm -rf /var/cache/apk/*
+
+## Copy build artifacts
+COPY --from=builder --exclude='/tmp/build/bin' --exclude='/tmp/build/include' /tmp/build /
+COPY --from=installer /etc/apache2/conf.d/ /etc/apache2/conf.d/
+COPY --from=installer /var/lib/ocsreports /var/lib/ocsreports
+COPY --from=installer /var/lib/ocsinventory-server /var/lib/ocsinventory-server
+RUN mkdir -p /var/log/ocsinventory-server
+
+## Configure Apache
+ARG APACHE_RUN_USER=apache
+ARG APACHE_RUN_GROUP=apache
+ARG SERVER_NAME=web.kangdainfo.com
+RUN sed -i "s|^User .*|User ${APACHE_RUN_USER}|g" /etc/apache2/httpd.conf && \
+    sed -i "s|^Group .*|Group ${APACHE_RUN_GROUP}|g" /etc/apache2/httpd.conf && \
+    sed -i "s|^DocumentRoot .*|DocumentRoot \ /var/lib/ocsreports|g" /etc/apache2/httpd.conf && \
+    echo "LoadModule perl_module modules/mod_perl.so" >> /etc/apache2/conf.d/mod_perl.conf && \
+    echo "ServerName ${SERVER_NAME}" >> /etc/apache2/conf.d/servername.conf
+
+## Permissions
+RUN chown -R ${APACHE_RUN_USER}:${APACHE_RUN_GROUP} /var/lib/ocsreports /var/log/ocsinventory-server /var/lib/ocsinventory-server
+
+EXPOSE 80
+CMD ["httpd", "-D", "FOREGROUND"]

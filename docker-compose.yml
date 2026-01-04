@@ -1,0 +1,98 @@
+services:
+  ocs:
+    #image: harbor.kangdainfo.com/itsm/ocs-alpine:2.12.3
+    image: ocs-alpine:2.12.3
+    container_name: ocs-ng
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      # --- OCS Security & Logic ---
+      - OCS_SSL_ENABLED=0
+      - OCS_SSL_WEB_MODE=DISABLED
+      - OCS_SSL_COM_MODE=DISABLED
+      - OCS_DBI_PRINT_ERROR=1
+      - AUTH_TYPE=1
+      - OCS_INSTALL_ENABLED=0
+      # --- OCS Web Limits ---
+      - READ_TIMEOUT=300
+      - CONNECT_TIMEOUT=300
+      - SEND_TIMEOUT=300
+      - MAX_BODY_SIZE=1G
+    build:
+      context: .
+      dockerfile: Dockerfile.ocs
+    ports:
+      - 80:80 # HOST:CONTAINER
+    volumes:
+      - ./conf.d/mysql/my.cnf:/etc/my.cnf:ro
+    networks:
+      - itsm
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    #image: harbor.kangdainfo.com/itsm/mariadb-alpine:11.4.9
+    image: mariadb-alpine:11.4.9
+    container_name: database
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - sqldata:/var/lib/mysql
+      - ./conf.d/mysql/my.cnf:/etc/my.cnf:ro
+      - ./initdb.d:/docker-entrypoint-initdb.d
+    environment:
+      # Use these to let the entrypoint script create the user and first DB
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      MYSQL_DATABASE: ${OCS_DB_NAME} # Initialize with OCS DB first
+    networks:
+      - itsm
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "mariadb-admin",
+          "ping",
+          "-h",
+          "127.0.0.1",
+          "-u",
+          "${MYSQL_USER}",
+          "-p${MYSQL_PASSWORD}",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  glpi:
+    #image: harbor.kangdainfo.com/itsm/glpi-alpine:11
+    image: glpi-alpine:11
+    container_name: glpi
+    restart: "unless-stopped"
+    ports:
+      - 8080:80 # HOST:CONTAINER
+    env_file: .env
+    build:
+      context: .
+      dockerfile: Dockerfile.glpi
+      args:
+        # --- GLPI DB CONNECTION ---
+        - GLPI_DB_HOST=${MYSQL_HOST}
+        - GLPI_DB_PORT=${MYSQL_PORT}
+        - GLPI_DB_USER=${MYSQL_USER}
+        - GLPI_DB_PASSWORD=${MYSQL_PASSWORD}
+        - GLPI_DB_NAME=${GLPI_DB_NAME}
+    volumes:
+      - ./conf.d/mysql/my.cnf:/etc/my.cnf:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - itsm
+
+networks:
+  itsm:
+
+volumes:
+  sqldata:

@@ -20,7 +20,7 @@
 # Alias used to put Administration Server static page (typically PHP) outside
 # Apache document root directory
 #
-Alias OCSREPORTS_ALIAS $PATH_TO_OCSREPORTS_DIR
+Alias /ocsreports $PATH_TO_OCSREPORTS_DIR
 
 <Directory $PATH_TO_OCSREPORTS_DIR>
     # By default, users can use console from everywhere
@@ -59,6 +59,7 @@ Alias OCSREPORTS_ALIAS $PATH_TO_OCSREPORTS_DIR
 # 
 # Alias to put Deployment package files outside Apache document root directory
 #
+Alias /download $PATH_TO_PACKAGES_DIR
 <Directory $PATH_TO_PACKAGES_DIR>
    <IfModule mod_authz_core.c>
      # Apache 2.4
@@ -69,7 +70,6 @@ Alias OCSREPORTS_ALIAS $PATH_TO_OCSREPORTS_DIR
      Allow from all
    </IfModule>
 </Directory>
-Alias PACKAGES_ALIAS $PATH_TO_PACKAGES_DIR
 
 
 ################################################################################
@@ -77,6 +77,7 @@ Alias PACKAGES_ALIAS $PATH_TO_PACKAGES_DIR
 #
 # Alias to put Snmp custom Mibs files outside Apache document root directory
 #
+Alias /snmp $PATH_TO_SNMP_DIR
 <Directory $PATH_TO_SNMP_DIR>
    <IfModule mod_authz_core.c>
      # Apache 2.4
@@ -87,4 +88,3 @@ Alias PACKAGES_ALIAS $PATH_TO_PACKAGES_DIR
      Allow from all
    </IfModule>
 </Directory>
-Alias SNMP_ALIAS $PATH_TO_SNMP_DIR
